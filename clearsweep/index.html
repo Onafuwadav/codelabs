@@ -329,6 +329,7 @@ replies, so it is the reply part that runs out.</p>
   <li>The send to the server that never replies returns <code>ETIMEDOUT</code> just after its deadline (time = deadline + kernel's timer and VM usage)</li>
   <li>The verdict confirms that for the server that replied the reply came back at once, and the unanswered send gave up just after its deadline instead of waiting forever</li>
 </ul>
+</section>
   
   <section class="step"><h2>All five at once</h2>
     <pre><code class="language-bash">make codelab-all</code></pre>
