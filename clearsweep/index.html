@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#1a73e8">
-<title>Codelab: priority inversion and inheritance on QNX</title>
+<title>Codelab: Priority inversion & inheritance on QNX</title>
 <style>
 :root { --blue:#1a73e8; --ink:#202124; --muted:#5f6368; --line:#dadce0; --bg:#f8f9fa; --code:#f1f3f4; }
 * { box-sizing:border-box; }
@@ -49,97 +49,133 @@ footer button[disabled] { visibility:hidden; }
 <body>
 <header>
   <button id="menu" aria-label="Steps">&#9776;</button>
-  <h1>Codelab: priority inversion and inheritance on QNX</h1>
+  <h1>Codelab: Priority inversion and inheritance on QNX</h1>
   <a class="repo" href="https://github.com/Onafuwadav/clearsweep">View the ClearSweep repository</a>
 </header>
 <nav id="nav">
-  <div class="time">About 30 minutes</div>
-  <ol><li><a href="#0">Overview</a></li><li><a href="#1">Before you start</a></li><li><a href="#2">Step 1: message passing</a></li><li><a href="#3">Step 2: priority inversion</a></li><li><a href="#4">Step 3: priority inheritance</a></li><li><a href="#5">Step 4: when fixed priority is right</a></li><li><a href="#6">Step 5: deadlines</a></li><li><a href="#7">All five at once</a></li><li><a href="#8">Where ClearSweep uses each idea</a></li></ol>
+  <div class="time">30 minutes</div>
+  <ol><li><a href="#0">Overview</a></li><li><a href="#1">Prerequesites</a></li><li><a href="#2">Message passing</a></li><li><a href="#3">Priority inversion</a></li><li><a href="#4">Priority inheritance</a></li><li><a href="#5">When fixed priority is right</a></li><li><a href="#6">Deadlines</a></li><li><a href="#7">All five at once</a></li><li><a href="#8">Where ClearSweep uses each idea</a></li></ol>
 </nav>
-<main><div class="card"><section class="step"><h2>Overview</h2><p>Five short steps, about half an hour, each one a small C program you run in the QNX guest. You
-will see QNX message passing, a priority inversion, priority inheritance making it go away, the
-one case where turning inheritance off is the right call, and a deadline on a message. The same
-ideas run ClearSweep, and the last section shows where.</p>
-<p>The codelab needs no OpenFlexure dataset and no <code>data/</code> folder. Its programs live in <code>codelab/</code>,
-apart from <code>bench/</code>, so following it never changes the measured benchmark.</p></section><section class="step"><h2>Before you start</h2><p>You need what the main <a href="https://github.com/Onafuwadav/clearsweep/blob/main/README.md#prerequisites">README</a> lists, except the dataset: Linux on
-x86-64 with KVM, QEMU, and the QNX SDP 8.0 (at <code>~/qnx800</code>, or set <code>QNX_SDP</code>). Then, once:</p>
-<pre><code class="language-bash">make image
-</code></pre>
-<p>That builds the QEMU guest's disk with the SDP's <code>mkqnximage</code>. Each step below builds the
-programs (<code>make codelab</code>), starts the guest if it is not running, copies the programs in and runs
-one step. When you are done:</p>
-<pre><code class="language-bash">make guest-stop
-</code></pre>
-<p>Every program pins all its threads to core 0 and gives each one a <code>SCHED_FIFO</code> priority, so on a
-single core the higher-priority thread that is ready always runs, and equal priorities never take
-turns. Higher numbers win. The priorities match ClearSweep's: a client at 50 (like <code>focusd</code>), a
-server at 10 (like <code>camd</code>) and a CPU hog at 20 between them (like the AI load <code>inspectd</code>).</p>
-<p>Each step ends with a <code>verdict:</code> line that the program decides by its own check, with the limit
-and its reason written next to it in the code. The numbers you see come from your machine and
-change a little from run to run; the verdicts should not.</p></section><section class="step"><h2>Step 1: message passing</h2><p><strong>What it shows.</strong> In QNX, processes and threads talk by sending messages through the kernel. A
-server makes a <em>channel</em> and waits on it; a client <em>connects</em> to the channel and <em>sends</em>. The
-client stays blocked until the server <em>replies</em>, so a request and its answer are one call for the
-client.</p>
-<p><strong>The code.</strong> The server thread waits in <code>MsgReceive()</code>, which returns a receive ID naming the
+<main><div class="card">
+  <section class="step"><h2>Overview</h2>
+  <p>QNX is a real-time operating system used where software must react on time, every time: cars,
+medical devices and robots. Its programs talk by passing messages through the kernel, and its
+scheduler always runs the highest-priority thread that is ready.</p>
+    
+<p>This tutorial is about one of the classic ways that goes wrong, and how QNX prevents it. A
+high-priority task waits on a low-priority server, a medium-priority task takes the CPU, and the
+high-priority task is stuck behind work it should outrank. That is a <strong>priority
+inversion</strong>. QNX's answer is <strong>priority inheritance</strong>: a server runs at the
+priority of whoever is waiting on it.</p>
+
+<p>You will run five short C programs in a QNX 8.0 guest under QEMU, each printing its own
+verdict, so you see every effect on your own machine. It takes about half an hour and needs no
+dataset</p>
+
+<h3>What you will learn</h3>
+<p>In this tutorial you will learn to do the following:</p>
+<ul>
+  <li>Send a message from a client to a server and get its reply, with <code>MsgSend()</code>,
+      <code>MsgReceive()</code> & <code>MsgReply()</code>,</li>
+  <li>Make a priority inversion happen, with a CPU hog between a high-priority client and a
+      low-priority server</li>
+  <li>Use priority inheritance to see the server run at its client's priority</li>
+  <li>Recognise cases where switching inheritance off with
+      <code>_NTO_CHF_FIXED_PRIORITY</code> is the right call</li>
+  <li>Put deadlines on messages with <code>TimerTimeout()</code> and check what it
+      returns</li>
+</ul>
+  </section>
+  <section class="step"><h2>Prerequesites</h2>
+  <h3>What you will need</h3>
+  <ul>
+    <li>Linux on x86-64 with KVM and user access to <code>/dev/kvm</code></li>
+    <li>QEMU</li>
+    <li>QNX SDP 8.0 (Expected at <code>~/qnx800</code>)</li>
+    <li>A clone of the <a href="https://github.com/Onafuwadav/clearsweep">ClearSweep repository</a></li>
+    <li>Host packages:</li>
+    <pre><code class="language-bash">sudo apt install build-essential git make qemu-system-x86 python3 python3-numpy python3-pil python3-matplotlib</code></pre>
+  </ul>
+    <p>Then to build the QEMU guest's disk with the SDP's <code>mkqnximage</code> run:</p>
+<pre><code class="language-bash">make image</code></pre>
+<p>Each test program pins its threads to core 0 and gives each one a <code>SCHED_FIFO</code> priority, so on a
+single core the higher-priority thread that is ready always runs and equal priorities never take turns.
+<p>Each test program ends with a <code>verdict:</code> line that the program decides, with the limit
+and reason written next to it.
+</p></section><section class="step"><h2>Message passing</h2><p><strong>What it shows:</strong> In QNX, processes and threads talk by sending messages through the kernel. The
+server makes the <em>channel</em> and waits on it and then the client <em>connects</em> to the channel and <em>sends</em>. The
+client then stays blocked until the server <em>replies</em> so a request and its answer are only one call for the
+client</p>
+<p><strong>The code:</strong> The server thread waits in <code>MsgReceive()</code>, which returns a receive ID naming the
 client it got the message from, and answers with <code>MsgReply()</code>:</p>
 <p><a href="https://github.com/Onafuwadav/clearsweep/blob/main/codelab/message.c#L24-L41"><code>codelab/message.c:24-41</code></a></p>
-<pre><code class="language-c">    for (;;) {
-        struct request req;
-        struct _msg_info info;
-        // Blocks until a client sends; rcvid names that client, which stays blocked until replied.
-        rcvid_t rcvid = MsgReceive(chid, &amp;req, sizeof req, &amp;info);
-        if (rcvid == -1) {
-            perror(&quot;server: MsgReceive&quot;);
-            return NULL;
-        }
-        if (rcvid == 0)
-            // a pulse, not a message: nobody waits for a reply
-            continue;
-        printf(&quot;  server: received %u from thread %d; replying\n&quot;, req.n, info.tid);
-        struct reply rep = { .n_squared = req.n * req.n, .sender_tid = info.tid };
-        // Copies rep into the client's reply buffer and unblocks it; the server does not wait.
-        if (MsgReply(rcvid, EOK, &amp;rep, sizeof rep) == -1)
-            perror(&quot;server: MsgReply&quot;);
-    }
+<pre><code class="language-c">
+for (;;) {
+      struct request req;
+      struct _msg_info info;
+      // rcvid names that client, which stays blocked until replied.
+      rcvid_t rcvid = MsgReceive(chid, &amp;req, sizeof req, &amp;info);
+      if (rcvid == -1) {
+          perror(&quot;server: MsgReceive&quot;);
+          return NULL;
+      }
+      if (rcvid == 0)
+          // a pulse, not a message: nobody waits for a reply
+          continue;
+      printf(&quot;  server: received %u from thread %d; replying\n&quot;, req.n, info.tid);
+      struct reply rep = { .n_squared = req.n * req.n, .sender_tid = info.tid };
+      // Copies rep into the client's reply buffer and unblocks it; the server does not wait.
+      if (MsgReply(rcvid, EOK, &amp;rep, sizeof rep) == -1)
+          perror(&quot;server: MsgReply&quot;);
+}
 </code></pre>
-<p>The client makes the channel, connects to it with <code>ConnectAttach()</code> and sends with <code>MsgSend()</code>,
+<p>The client connects to the channel with <code>ConnectAttach()</code> and sends with <code>MsgSend()</code>,
 which only returns once the reply has been copied into <code>rep</code>:</p>
 <p><a href="https://github.com/Onafuwadav/clearsweep/blob/main/codelab/message.c#L50-L63"><code>codelab/message.c:50-63</code></a></p>
-<pre><code class="language-c">    // A channel is where a server receives; flags 0 keep QNX's defaults.
-    chid = ChannelCreate(0);
-    if (chid == -1) {
-        perror(&quot;ChannelCreate&quot;);
-        return 2;
-    }
-    pthread_t tid;
-    if (cl_thread(&amp;tid, BENCH_PRIO_SERVER, server, NULL) != EOK) {
-        fprintf(stderr, &quot;cannot start the server thread\n&quot;);
-        return 2;
-    }
-    // A connection to the channel: node 0 is this machine, pid 0 this process. A side channel
-    // keeps it apart from file descriptors.
-    int coid = ConnectAttach(0, 0, chid, _NTO_SIDE_CHANNEL, 0);
+<pre><code class="language-c">
+// A channel is where a server receives; flags 0 keep QNX's defaults.
+  chid = ChannelCreate(0);
+  if (chid == -1) {
+      perror(&quot;ChannelCreate&quot;);
+      return 2;
+  }
+  pthread_t tid;
+  if (cl_thread(&amp;tid, BENCH_PRIO_SERVER, server, NULL) != EOK) {
+      fprintf(stderr, &quot;cannot start the server thread\n&quot;);
+      return 2;
+  }
+  // A connection to the channel: node 0 is this machine, pid 0 this process. A side channel
+  // keeps it apart from file descriptors.
+  int coid = ConnectAttach(0, 0, chid, _NTO_SIDE_CHANNEL, 0);
 </code></pre>
 <p><a href="https://github.com/Onafuwadav/clearsweep/blob/main/codelab/message.c#L73-L76"><code>codelab/message.c:73-76</code></a></p>
-<pre><code class="language-c">        int64_t t0 = bench_now_ns();
-        // Sends req, then blocks (SEND-, then REPLY-blocked) until the server replies into rep.
-        long st = MsgSend(coid, &amp;req, sizeof req, &amp;rep, sizeof rep);
-        int64_t t1 = bench_now_ns();
+<pre><code class="language-c">
+int64_t t0 = bench_now_ns();
+// Sends req, then blocks until server replies into rep
+long st = MsgSend(coid, &amp;req, sizeof req, &amp;rep, sizeof rep);
+int64_t t1 = bench_now_ns();
 </code></pre>
-<p><strong>Run it.</strong></p>
+<p><strong>Run test program:</strong></p>
 <pre><code class="language-bash">make codelab-step N=1
 </code></pre>
-<p><strong>What to look for.</strong> The server's and the client's lines take turns: the server prints that it
-received each number, and only then does the client print the reply, the number squared. The
-time the client was blocked is tiny, a small fraction of a millisecond, because the server had
-nothing else to do. The verdict says every reply answered the client's own request.</p></section><section class="step"><h2>Step 2: priority inversion</h2><p><strong>What it shows.</strong> A high-priority client (50) needs a low-priority server (10), and a
+<p><strong>What to look for:</strong></p>
+  <ul>
+    <li>The server's and the client's lines take turns: the server prints that it received each number and only then does the client print the reply (num<sup>2</sup>)</li>
+    <li>The time the client was blocked (should be small because the server had nothing else to do)</li>
+    <li>The verdict says every reply answered the client's own request</li>
+  </ul>
+</section>
+  
+<section class="step"><h2>Priority inversion</h2>
+  <p><strong>What it shows:</strong> A situation where a high-priority client (50) needs a low-priority server (10), and a
 middle-priority hog (20) is busy then asleep, over and over. The server's channel is made with
 <code>_NTO_CHF_FIXED_PRIORITY</code>, so the server keeps its own low priority while it works for the
 client. Whenever the hog is busy, the server cannot run, so the high-priority client waits on the
 hog, which has a lower priority than it. That is priority inversion.</p>
-<p><strong>The code.</strong> The hog is a thread that spins for a set time, then sleeps:</p>
+<p><strong>The code:</strong> The hog is a thread that spins for a set time, then sleeps:</p>
 <p><a href="https://github.com/Onafuwadav/clearsweep/blob/main/codelab/codelab.h#L90-L102"><code>codelab/codelab.h:90-102</code></a></p>
-<pre><code class="language-c">// A struct cl_hog -&gt; busy and asleep in turn until its stop is set; start it with cl_thread().
+<pre><code class="language-c">
+// A struct cl_hog -&gt; busy and asleep in turn until its stop is set; start it with cl_thread().
 static inline void *cl_hog_thread(void *p)
 {
     struct cl_hog *h = p;
@@ -155,174 +191,207 @@ static inline void *cl_hog_thread(void *p)
 </code></pre>
 <p>The channel flag is the only difference between this step and the next:</p>
 <p><a href="https://github.com/Onafuwadav/clearsweep/blob/main/codelab/inversion.c#L58-L60"><code>codelab/inversion.c:58-60</code></a></p>
-<pre><code class="language-c">    // _NTO_CHF_FIXED_PRIORITY: the server keeps its own priority while it serves. Without it,
-    // the receiving thread runs at its client's priority until it replies.
-    chid = ChannelCreate(fixed ? _NTO_CHF_FIXED_PRIORITY : 0);
+<pre><code class="language-c">
+// _NTO_CHF_FIXED_PRIORITY: the server keeps its own priority while it serves. Without it
+// the receiving thread runs at its client's priority until it replies.
+chid = ChannelCreate(fixed ? _NTO_CHF_FIXED_PRIORITY : 0);
 </code></pre>
-<p>The client sends one request every frame period of ClearSweep's camera and times each wait:</p>
+<p>The client sends one request every frame period and times each wait:</p>
 <p><a href="https://github.com/Onafuwadav/clearsweep/blob/main/codelab/inversion.c#L82-L94"><code>codelab/inversion.c:82-94</code></a></p>
-<pre><code class="language-c">    for (int i = 0; i &lt; REQUESTS; i++) {
-        bench_sleep_until(t_start + (int64_t)i * BENCH_PERIOD_NS);
-        char msg = 1;
-        struct reply rep = { -1 };
-        int64_t t0 = bench_now_ns();
-        if (MsgSend(coid, &amp;msg, sizeof msg, &amp;rep, sizeof rep) == -1) {
-            perror(&quot;client: MsgSend&quot;);
-            continue;
-        }
-        wait_ns[n_ok++] = bench_now_ns() - t0;
-        at_own += rep.prio == BENCH_PRIO_SERVER;
-        at_client += rep.prio == BENCH_PRIO_CLIENT;
-    }
+<pre><code class="language-c">
+for (int i = 0; i &lt; REQUESTS; i++) {
+      bench_sleep_until(t_start + (int64_t)i * BENCH_PERIOD_NS);
+      char msg = 1;
+      struct reply rep = { -1 };
+      int64_t t0 = bench_now_ns();
+      if (MsgSend(coid, &amp;msg, sizeof msg, &amp;rep, sizeof rep) == -1) {
+          perror(&quot;client: MsgSend&quot;);
+          continue;
+      }
+      wait_ns[n_ok++] = bench_now_ns() - t0;
+      at_own += rep.prio == BENCH_PRIO_SERVER;
+      at_client += rep.prio == BENCH_PRIO_CLIENT;
+  }
 </code></pre>
-<p><strong>Run it.</strong></p>
+<p><strong>Run test program:</strong></p>
 <pre><code class="language-bash">make codelab-step N=2
 </code></pre>
-<p><strong>What to look for.</strong> The <code>server:</code> line says every request was worked on at the server's own
-priority. The median wait is small, because about half the requests arrive while the hog sleeps.
-But the p95 wait is long, close to a whole hog burst: those requests waited for the hog to finish
-before the server could even start. The verdict says the inversion was seen.</p></section><section class="step"><h2>Step 3: priority inheritance</h2><p><strong>What it shows.</strong> The same three threads, but the server's channel is made without the flag,
-QNX's default. Now, while the server works on a request, the kernel runs it at its client's
-priority (50). The hog (20) cannot interrupt it, so the client never waits for the hog. This is
-priority inheritance, and in QNX it comes with message passing for free.</p>
-<p><strong>The code.</strong> The same program, run with <code>inherit</code>, so <code>ChannelCreate()</code> gets no flags. The
+<p><strong>What to look for:</strong></p>
+<ul>
+  <li>The <code>server:</code> line says every request was worked on at the server's own priority</li>
+  <li>The median wait should be small, since most requests arrive as the hog sleeps</li>
+  <li>p95 wait is longer as those requests had to wait for the hog to finish before the server could even start</li>
+  <li>The verdict says the inversion was seen</li>
+</ul>
+</section>
+  
+<section class="step"><h2>Priority inheritance</h2>
+  <p><strong>What it shows: </strong> The same three threads as in the priority inversion example, but the server's channel is made without 
+    QNX's default flag. Now, while the server works on a request, the kernel runs it at its client's
+priority (50) so the hog (20) cannot interrupt it. This is priority inheritance, and in QNX it comes with message passing for free.</p>
+<p><strong>The code: </strong> The same program, run with <code>inherit</code>, so <code>ChannelCreate()</code> gets no flags. The
 server reports the priority it ran at, read with <code>sched_getparam()</code>, in its reply:</p>
 <p><a href="https://github.com/Onafuwadav/clearsweep/blob/main/codelab/inversion.c#L38-L40"><code>codelab/inversion.c:38-40</code></a></p>
-<pre><code class="language-c">        cl_spin(work_turns);
-        struct reply rep = { .prio = bench_cur_priority() };
-        MsgReply(rcvid, EOK, &amp;rep, sizeof rep);
+<pre><code class="language-c">
+cl_spin(work_turns);
+struct reply rep = { .prio = bench_cur_priority() };
+MsgReply(rcvid, EOK, &amp;rep, sizeof rep);
 </code></pre>
 <p>The verdict's limit, with its reason:</p>
 <p><a href="https://github.com/Onafuwadav/clearsweep/blob/main/codelab/inversion.c#L15-L16"><code>codelab/inversion.c:15-16</code></a></p>
-<pre><code class="language-c">// Inheritance: the wait is the work plus message passing, well under 1 ms (a burst is far longer).
+<pre><code class="language-c">
+// Inheritance: the wait is the work plus message passing, well under 1 ms (a burst is far longer).
 #define INHERIT_P95_MAX_NS   1000000
 </code></pre>
-<p><strong>Run it.</strong></p>
+<p><strong>Run test program:</strong></p>
 <pre><code class="language-bash">make codelab-step N=3
 </code></pre>
-<p><strong>What to look for.</strong> The <code>server:</code> line now says every request was worked on at the client's
-priority. The p95 wait drops from close to a whole hog burst to under a millisecond: only the
-server's own small piece of work and the message passing are left. The verdict says inheritance
-held the waits under its limit.</p></section><section class="step"><h2>Step 4: when fixed priority is right</h2><p><strong>What it shows.</strong> Inheritance runs a server at its <em>client's</em> priority, and that can also pull
-a server <em>down</em>. Here the server is the important one (50, like ClearSweep's <code>focusd</code>) and its
-client is not (15, like the web server <code>httpd</code>). With a default channel, the server drops to 15
-while it works on that request, and the hog at 20 stops it. With <code>_NTO_CHF_FIXED_PRIORITY</code> the
-server keeps its own 50 and finishes. The flag that caused the inversion in step 2 is the right
-choice here.</p>
-<p><strong>The code.</strong> The server works in small chunks and reads the clock after each one; the longest
+<p><strong>What to look for:</strong></p>
+<ul>
+  <li>The <code>server:</code> line says every request was worked on at the clients's own priority</li>
+  <li>The p95 wait drops significantly since only the server's own work and the message passing are left</li>
+  <li>The verdict says inheritance held the waits under its limit</li>
+</ul>
+</section>
+  
+<section class="step"><h2>When fixed priority is right</h2>
+  <p><strong>What it shows:</strong> Inheritance runs a server at its <em>client's</em> priority and that can also pull
+a server <em>down</em>. In this example the server (50) is the important one and its client (15) is not. With a default channel, 
+    the server drops to 15 while it works on that request, and the hog at 20 stops it. With <code>_NTO_CHF_FIXED_PRIORITY</code> the
+server stays at 50 and finishes. The inversion flag from step 2 would be right choice here.</p>
+<p><strong>The code:</strong> The server works in small chunks and reads the clock after each one; the longest
 gap between two reads is the longest time something else had the CPU while it was serving:</p>
 <p><a href="https://github.com/Onafuwadav/clearsweep/blob/main/codelab/fixed_server.c#L43-L51"><code>codelab/fixed_server.c:43-51</code></a></p>
-<pre><code class="language-c">        struct reply rep = { .prio = bench_cur_priority(), .longest_gap_ns = 0 };
-        int64_t prev = bench_now_ns();
-        for (int k = 0; k &lt; WORK_CHUNKS; k++) {
-            cl_spin(chunk_turns);
-            int64_t now = bench_now_ns();
-            if (now - prev &gt; rep.longest_gap_ns)
-                rep.longest_gap_ns = now - prev;
-            prev = now;
-        }
+<pre><code class="language-c">
+struct reply rep = { .prio = bench_cur_priority(), .longest_gap_ns = 0 };
+int64_t prev = bench_now_ns();
+for (int k = 0; k &lt; WORK_CHUNKS; k++) {
+    cl_spin(chunk_turns);
+    int64_t now = bench_now_ns();
+    if (now - prev &gt; rep.longest_gap_ns)
+        rep.longest_gap_ns = now - prev;
+    prev = now;
+}
 </code></pre>
 <p>The program runs both channels, one after the other:</p>
 <p><a href="https://github.com/Onafuwadav/clearsweep/blob/main/codelab/fixed_server.c#L108-L112"><code>codelab/fixed_server.c:108-112</code></a></p>
-<pre><code class="language-c">    // Fixed: the server keeps its 50, so the hog at 20 cannot preempt it while it serves.
-    int64_t fixed_median = run_case(_NTO_CHF_FIXED_PRIORITY, PRIO_HIGH_SERVER, &amp;fixed_prio_ok,
-                                    &amp;fixed_max);
-    // Default: the server drops to its client's 15 while serving, below the hog.
-    int64_t inherit_median = run_case(0, PRIO_LOW_CLIENT, &amp;inherit_prio_ok, &amp;inherit_max);
+<pre><code class="language-c">
+// Fixed: the server keeps its 50, so the hog at 20 cannot preempt it while it serves.
+int64_t fixed_median = run_case(_NTO_CHF_FIXED_PRIORITY, PRIO_HIGH_SERVER, &amp;fixed_prio_ok,
+                                &amp;fixed_max);
+// Default: the server drops to its client's 15 while serving, below the hog.
+int64_t inherit_median = run_case(0, PRIO_LOW_CLIENT, &amp;inherit_prio_ok, &amp;inherit_max);
 </code></pre>
-<p><strong>Run it.</strong></p>
+<p><strong>Run test program:</strong></p>
 <pre><code class="language-bash">make codelab-step N=4
 </code></pre>
-<p><strong>What to look for.</strong> On the <code>_NTO_CHF_FIXED_PRIORITY</code> line the server worked at 50 for every
-request, and its longest time off the CPU is a fraction of a millisecond. On the default line it
-worked at 15, and its longest time off the CPU is about one whole hog burst. The verdict says the
-fixed channel kept the server at its own priority.</p></section><section class="step"><h2>Step 5: deadlines</h2><p><strong>What it shows.</strong> <code>MsgSend()</code> waits for as long as the server takes to reply, forever if the
-server hangs. <code>TimerTimeout()</code> sets a deadline for the <em>next</em> kernel call only: if the call is
-still blocked when it runs out, the kernel unblocks it with the error <code>ETIMEDOUT</code>. If
+<p><strong>What to look for:</strong></p>
+<ul>
+  <li>On the <code>_NTO_CHF_FIXED_PRIORITY</code> line the server worked at 50 for every request with a low longest time off the CPU</li>
+  <li>On the default line it worked at 15, and its longest time off the CPU is around one whole hog burst</li>
+  <li>The verdict says the fixed channel kept the server at its own priority</li>
+</ul>
+</section>
+  
+<section class="step"><h2>Deadlines</h2>
+  <p><strong>What it shows:</strong> <code>MsgSend()</code> waits for as long as the server takes to reply which could be forever if the
+server hangs. <code>TimerTimeout()</code> sets a deadline for the next kernel call only if the call is
+still blocked by the time it runs out which is when the kernel unblocks it with the error <code>ETIMEDOUT</code>. If
 <code>TimerTimeout()</code> itself fails, the send would have no deadline, so the program does not send at
 all. The server here answers one kind of message at once and never answers the other, like a
 hung camera.</p>
-<p><strong>The code.</strong></p>
+<p><strong>The code:</strong></p>
 <p><a href="https://github.com/Onafuwadav/clearsweep/blob/main/codelab/deadline.c#L33-L45"><code>codelab/deadline.c:33-45</code></a></p>
-<pre><code class="language-c">    const uint64_t deadline_ns = DEADLINE_NS;
-    int64_t t0 = bench_now_ns();
-    *took_ns = 0;
-    // Arms a one-shot timeout for the next kernel call only, so nothing may come between it and
-    // MsgSend(). SEND covers waiting to be received, REPLY waiting for the reply.
-    if (TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY, NULL, &amp;deadline_ns,
-                     NULL) == -1)
-        // no deadline armed: a send now could block forever, so it is not sent
-        return errno;
-    long st = MsgSend(coid, &amp;msg, sizeof msg, NULL, 0);
-    int err = st == -1 ? errno : 0;
-    *took_ns = bench_now_ns() - t0;
-    return err;
+<pre><code class="language-c">
+const uint64_t deadline_ns = DEADLINE_NS;
+int64_t t0 = bench_now_ns();
+*took_ns = 0;
+// Arms a one-shot timeout for the next kernel call only, so nothing may come between it and
+// MsgSend(). SEND covers waiting to be received, REPLY waiting for the reply.
+if (TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY, NULL, &amp;deadline_ns,
+                 NULL) == -1)
+  // no deadline armed: a send now could block forever, so it is not sent
+  return errno;
+long st = MsgSend(coid, &amp;msg, sizeof msg, NULL, 0);
+int err = st == -1 ? errno : 0;
+*took_ns = bench_now_ns() - t0;
+return err;
 </code></pre>
 <p><code>_NTO_TIMEOUT_SEND</code> covers the time spent waiting for the server to receive the message, and
 <code>_NTO_TIMEOUT_REPLY</code> the time waiting for its reply; the server here receives at once and never
 replies, so it is the reply part that runs out.</p>
-<p><strong>Run it.</strong></p>
+<p><strong>Run test program:</strong></p>
 <pre><code class="language-bash">make codelab-step N=5
 </code></pre>
-<p><strong>What to look for.</strong> The send to the server that replies is answered almost at once. The send to
-the server that never replies returns <code>ETIMEDOUT</code> just after its deadline: the time printed is
-the deadline plus a little for the kernel's timer and the VM. The verdict says both behaved so.</p></section><section class="step"><h2>All five at once</h2><pre><code class="language-bash">make codelab-all
-</code></pre>
-<p>This runs steps 1 to 5 in order, prints each step's output, then one verdict line per step, and
-fails if any step was not as expected. Each step's output is also kept in <code>build/codelab/</code>.</p></section><section class="step"><h2>Where ClearSweep uses each idea</h2><h3>Message passing (step 1)</h3>
-<p>Every request in ClearSweep is a message: <code>scand</code> asks <code>focusd</code> to focus a tile, <code>focusd</code> asks
-<code>camd</code> for frames and <code>staged</code> for the stage's plan. The plan has
-<a href="https://github.com/Onafuwadav/clearsweep/blob/main/docs/plan.md#every-message-in-one-table">every message in one table</a>.</p>
-<h3>Inversion and inheritance (steps 2 and 3): <code>camd</code></h3>
+<p><strong>What to look for:</strong></p>
+<ul>
+  <li>The send to the server that replies is answered almost at once</li>
+  <li>The send to the server that never replies returns <code>ETIMEDOUT</code> just after its deadline (time = deadline + kernel's timer and VM usage)</li>
+  <li>The verdict confirms that for the server that replied the reply came back at once, and the unanswered send gave up just after its deadline instead of waiting forever</li>
+</ul>
+  
+  <section class="step"><h2>All five at once</h2>
+    <pre><code class="language-bash">make codelab-all</code></pre>
+<p>This runs the 5 programs in order, printing each step's output and then one verdict line per step.
+  Each step's output is also kept in <code>build/codelab/</code>.</p></section>
+  
+<section class="step"><h2>Where ClearSweep uses each idea</h2>
+  <h3>Message passing</h3>
+<p>Every request in ClearSweep is a message for example, when <code>scand</code> asks <code>focusd</code> to focus a tile, <code>focusd</code> asks
+<code>camd</code> for frames and <code>staged</code> for the stage's plan. <a href="https://github.com/Onafuwadav/clearsweep/README.md#all-messages">Lit of all messages</a></p>
+<h3>Inversion and inheritance: <code>camd</code></h3>
 <p><code>camd</code> is the low-priority server that <code>focusd</code> waits on while <code>inspectd</code> loads the same core.
-Its channel keeps inheritance on; turning it off is the "inheritance off" setting of the
-measurements:</p>
+Its channel keeps inheritance on; turning it off is the "inheritance off" setting of the measurements:</p>
 <p><a href="https://github.com/Onafuwadav/clearsweep/blob/main/src/camd/camd.c#L665-L670"><code>src/camd/camd.c:665-670</code></a></p>
-<pre><code class="language-c">    // _NTO_CHF_FIXED_PRIORITY stops a received message raising camd to its sender's priority;
-    // without it camd runs at its caller's priority.
-    unsigned chflags = _NTO_CHF_UNBLOCK | _NTO_CHF_DISCONNECT;
-    if (!set.inheritance)
-        chflags |= _NTO_CHF_FIXED_PRIORITY;
-    chid = ChannelCreate(chflags);
+<pre><code class="language-c">
+// _NTO_CHF_FIXED_PRIORITY stops a received message raising camd to its sender's priority;
+// without it camd runs at its caller's priority.
+unsigned chflags = _NTO_CHF_UNBLOCK | _NTO_CHF_DISCONNECT;
+if (!set.inheritance)
+    chflags |= _NTO_CHF_FIXED_PRIORITY;
+chid = ChannelCreate(chflags);
 </code></pre>
-<h3>Fixed priority on purpose (step 4): <code>focusd</code> and <code>superd</code></h3>
+<h3>Fixed priority: <code>focusd</code> and <code>superd</code></h3>
 <p><code>focusd</code> must not drop to the priority of <code>scand</code> or <code>httpd</code> while it runs a sweep for them:</p>
 <p><a href="https://github.com/Onafuwadav/clearsweep/blob/main/src/focusd/focusd.c#L1242-L1244"><code>src/focusd/focusd.c:1242-1244</code></a></p>
-<pre><code class="language-c">    // _NTO_CHF_FIXED_PRIORITY: a request from scand (30) or httpd (15) never lowers focusd to
-    // its sender's priority; _NTO_CHF_DISCONNECT: a pulse says when a client has gone.
-    chid = ChannelCreate(_NTO_CHF_FIXED_PRIORITY | _NTO_CHF_DISCONNECT);
+<pre><code class="language-c">
+// _NTO_CHF_FIXED_PRIORITY: a request from scand (30) or httpd (15) never lowers focusd to
+// its sender's priority; _NTO_CHF_DISCONNECT: a pulse says when a client has gone.
+chid = ChannelCreate(_NTO_CHF_FIXED_PRIORITY | _NTO_CHF_DISCONNECT);
 </code></pre>
 <p>The supervisor <code>superd</code> must not drop to <code>scand</code>'s priority either, or a busy system could starve
 the watchdog:</p>
 <p><a href="https://github.com/Onafuwadav/clearsweep/blob/main/src/superd/superd.c#L619-L621"><code>src/superd/superd.c:619-621</code></a></p>
-<pre><code class="language-c">    // _NTO_CHF_FIXED_PRIORITY: scand's message (30) never lowers the watchdog from 60;
-    // _NTO_CHF_DISCONNECT: a pulse says when a client has gone.
-    chid = ChannelCreate(_NTO_CHF_FIXED_PRIORITY | _NTO_CHF_DISCONNECT);
+<pre><code class="language-c">
+// _NTO_CHF_FIXED_PRIORITY: scand's message (30) never lowers the watchdog from 60;
+// _NTO_CHF_DISCONNECT: a pulse says when a client has gone.
+chid = ChannelCreate(_NTO_CHF_FIXED_PRIORITY | _NTO_CHF_DISCONNECT);
 </code></pre>
-<h3>Deadlines (step 5): <code>superd</code> and <code>focusd</code></h3>
+<h3>Deadlines: <code>superd</code> and <code>focusd</code></h3>
 <p><code>superd</code> pings <code>camd</code> with a deadline, so a hung camera is noticed, killed and restarted:</p>
 <p><a href="https://github.com/Onafuwadav/clearsweep/blob/main/src/superd/superd.c#L346-L352"><code>src/superd/superd.c:346-352</code></a></p>
-<pre><code class="language-c">        // The 2 s deadline covers only the devctl() below: ETIMEDOUT if camd has not answered.
-        if (TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY, NULL, &amp;ns,
-                         NULL) == -1)
-            // No deadline could be set: never send without one
-            rc = ETIMEDOUT;
-        else
-            rc = devctl(fd, CS_DCMD_PING, NULL, 0, NULL);
+<pre><code class="language-c">
+// The 2 s deadline covers only the devctl() below: ETIMEDOUT if camd has not answered.
+if (TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY, NULL, &amp;ns,
+                 NULL) == -1)
+  // No deadline could be set: never send without one
+  rc = ETIMEDOUT;
+else
+  rc = devctl(fd, CS_DCMD_PING, NULL, 0, NULL);
 </code></pre>
 <p>Every message <code>focusd</code> sends to <code>camd</code> has one too:</p>
 <p><a href="https://github.com/Onafuwadav/clearsweep/blob/main/src/focusd/focusd.c#L439-L444"><code>src/focusd/focusd.c:439-444</code></a></p>
-<pre><code class="language-c">    // The deadline covers only the next kernel call, the devctl() below, both while it waits to
-    // be received and for the reply.
-    if (TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY, NULL, &amp;ns, NULL)
-        == -1)
-        return errno;
-    return devctl(fd_cam, cmd, buf, n, NULL);
+<pre><code class="language-c">
+// The deadline covers only the next kernel call, the devctl() below, both while it waits to
+// be received and for the reply.
+if (TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY, NULL, &amp;ns, NULL)  == -1)
+  return errno;
+return devctl(fd_cam, cmd, buf, n, NULL);
 </code></pre>
-<h3>The stopped-scan result</h3>
+<h3>The stopped scan result</h3>
 <p>In the measurements, every scan at the heaviest AI load with inheritance off stopped early.
 <code>camd</code> was alive but kept off the CPU by <code>inspectd</code>, as the server was by the hog in step 2, so
-<code>focusd</code>'s capture deadlines (step 5) kept running out until <code>scand</code> reached its camera-fault
+<code>focusd</code>'s capture deadlines kept running out until <code>scand</code> reached its camera-fault
 limit. The same load with inheritance on completed. The numbers are in
 <a href="https://github.com/Onafuwadav/clearsweep/blob/main/results/analysis/tables.md#measurement-3-stopped-scans">results/analysis/tables.md</a>.</p></section></div></main>
 <footer><button class="back" id="back">Back</button><button class="next" id="next">Next</button></footer>
