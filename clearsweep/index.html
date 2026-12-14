@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#1a73e8">
-<title>Codelab: Priority inversion & inheritance on QNX</title>
+<title>QNX Priority & Messaging Codelab</title>
 <style>
 :root { --blue:#1a73e8; --ink:#202124; --muted:#5f6368; --line:#dadce0; --bg:#f8f9fa; --code:#f1f3f4; }
 * { box-sizing:border-box; }
@@ -49,7 +49,7 @@ footer button[disabled] { visibility:hidden; }
 <body>
 <header>
   <button id="menu" aria-label="Steps">&#9776;</button>
-  <h1>Codelab: Priority inversion and inheritance on QNX</h1>
+  <h1>Codelab: Priority and messaging on QNX</h1>
   <a class="repo" href="https://github.com/Onafuwadav/clearsweep">View the ClearSweep repository</a>
 </header>
 <nav id="nav">
@@ -90,18 +90,20 @@ dataset</p>
   <h3>What you will need</h3>
   <ul>
     <li>Linux on x86-64 with KVM and user access to <code>/dev/kvm</code></li>
-    <li>QEMU</li>
+    <li><a href="https://www.qemu.org/download/"><code>QEMU</code></a></li>
     <li>QNX SDP 8.0 (Expected at <code>~/qnx800</code>)</li>
+    <pre><code class="language-bash">QNX_SDP=/path-to-qnx800</code></pre>
     <li>A clone of the <a href="https://github.com/Onafuwadav/clearsweep">ClearSweep repository</a></li>
     <li>Host packages:</li>
     <pre><code class="language-bash">sudo apt install build-essential git make qemu-system-x86 python3 python3-numpy python3-pil python3-matplotlib</code></pre>
   </ul>
-    <p>Then to build the QEMU guest's disk with the SDP's <code>mkqnximage</code> run:</p>
-<pre><code class="language-bash">make image</code></pre>
+    <p>Then to compile QNX programs & build the QEMU guest run:</p>
+<pre><code class="language-bash">
+make qnx
+make image
+</code></pre>
 <p>Each test program pins its threads to core 0 and gives each one a <code>SCHED_FIFO</code> priority, so on a
 single core the higher-priority thread that is ready always runs and equal priorities never take turns.
-<p>Each test program ends with a <code>verdict:</code> line that the program decides, with the limit
-and reason written next to it.
 </p></section><section class="step"><h2>Message passing</h2><p><strong>What it shows:</strong> In QNX, processes and threads talk by sending messages through the kernel. The
 server makes the <em>channel</em> and waits on it and then the client <em>connects</em> to the channel and <em>sends</em>. The
 client then stays blocked until the server <em>replies</em> so a request and its answer are only one call for the
@@ -257,7 +259,7 @@ MsgReply(rcvid, EOK, &amp;rep, sizeof rep);
 <section class="step"><h2>When fixed priority is right</h2>
   <p><strong>What it shows:</strong> Inheritance runs a server at its <em>client's</em> priority and that can also pull
 a server <em>down</em>. In this example the server (50) is the important one and its client (15) is not. With a default channel, 
-    the server drops to 15 while it works on that request, and the hog at 20 stops it. With <code>_NTO_CHF_FIXED_PRIORITY</code> the
+    the server drops to 15 while it works on that request, and the hog (20) stops it. With <code>_NTO_CHF_FIXED_PRIORITY</code> the
 server stays at 50 and finishes. The inversion flag from step 2 would be right choice here.</p>
 <p><strong>The code:</strong> The server works in small chunks and reads the clock after each one; the longest
 gap between two reads is the longest time something else had the CPU while it was serving:</p>
